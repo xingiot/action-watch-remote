@@ -9,6 +9,7 @@ public final class RemoteSession {
  public Stage stage=Stage.OFF;
  public String message="未连接";
  public int mode=-1,cameraStatus=-1,battery=-1,seconds=0,photoCountdown=0,temperature=0,powerMode=-1;
+ public long remainCapacityMb=-1,remainPhotos=-1,remainTimeSec=-1;
  public boolean pendingRecord=false;
  public boolean pendingMode=false;private int desiredMode=-1;
  private Boolean desired;
@@ -17,7 +18,7 @@ public final class RemoteSession {
  private final Protocol.Sequence sequence=new Protocol.Sequence();
  private Protocol.Pending pairing,record,modeRequest;
  private byte[] ownId=new byte[4],cameraId;
- private long stageDeadline,lastStatus;
+ private long stageDeadline,lastStatus,holdMessageUntil;
  public RemoteSession(Link link){this.link=link;}
  public void start(byte[] identity,int code,long now){start(identity,code,true,now);}
  public void start(byte[] identity,int code,boolean requireVerify,long now){
@@ -28,7 +29,7 @@ public final class RemoteSession {
   message=requireVerify?String.format(Locale.ROOT,"请在相机确认配对码 %04d",code):"正在自动重连…";
   link.send(Protocol.frame(0,0x19,2,seq,p));link.changed();
  }
- public void reset(){stage=Stage.OFF;decoder.clear();pairing=null;record=null;modeRequest=null;pendingMode=false;desiredMode=-1;pendingRecord=false;desired=null;cameraId=null;mode=-1;cameraStatus=-1;battery=-1;seconds=0;photoCountdown=0;temperature=0;powerMode=-1;lastStatus=0;}
+ public void reset(){stage=Stage.OFF;decoder.clear();pairing=null;record=null;modeRequest=null;pendingMode=false;desiredMode=-1;pendingRecord=false;desired=null;cameraId=null;mode=-1;cameraStatus=-1;battery=-1;seconds=0;photoCountdown=0;temperature=0;powerMode=-1;remainCapacityMb=-1;remainPhotos=-1;remainTimeSec=-1;lastStatus=0;holdMessageUntil=0;}
  public boolean fresh(long now){return stage==Stage.READY&&now-lastStatus<3500;}
  public boolean recording(){return cameraStatus==3&&videoMode();}
  public boolean videoMode(){return mode==0||mode==1||mode==2||mode==0x0a||mode==0x28;}
@@ -57,6 +58,12 @@ public final class RemoteSession {
   message="切换至"+modeName(target)+"…";
   link.send(Protocol.frame(0x1d,4,1,seq,p));link.changed();
  }
+ public boolean canHighlight(long now){return fresh(now)&&powerMode==0&&recording()&&!pendingRecord&&!pendingMode;}
+ public boolean sendHighlight(long now){
+  if(!canHighlight(now))return false;
+  link.send(Protocol.frame(0,0x11,1,sequence.next(),new byte[]{0x02,0x01,0x00,0x00}));
+  return true;
+ }
  /** GPS has no camera ACK; return means queued locally, never proof of camera storage. */
  public boolean sendGps(byte[] payload,long now){
   if(payload==null||payload.length!=48||!fresh(now)||powerMode!=0||pendingRecord||pendingMode)return false;
@@ -80,17 +87,21 @@ public final class RemoteSession {
   }
   if(stage!=Stage.STATUS&&stage!=Stage.READY)return;
   if(f.set==0x1d&&f.id==2&&!f.response()&&p.length>=38){
-   mode=p[0]&255;cameraStatus=p[1]&255;seconds=Protocol.u16(p,5);photoCountdown=p[9]&255;powerMode=p[28]&255;temperature=p[30]&255;battery=p[37]&255;lastStatus=now;stage=Stage.READY;
+   mode=p[0]&255;cameraStatus=p[1]&255;seconds=Protocol.u16(p,5);photoCountdown=p[9]&255;remainCapacityMb=Protocol.u32(p,15);remainPhotos=Protocol.u32(p,19);remainTimeSec=Protocol.u32(p,23);powerMode=p[28]&255;temperature=p[30]&255;battery=p[37]&255;lastStatus=now;stage=Stage.READY;
    if(pendingRecord&&desired!=null&&recording()==desired){pendingRecord=false;record=null;desired=null;}
    if(pendingMode&&mode==desiredMode){pendingMode=false;modeRequest=null;desiredMode=-1;}
-   if(!pendingRecord&&!pendingMode) message=recording()?"录像中":(videoMode()?"已连接":"已连接");
+   if(!pendingRecord&&!pendingMode&&now>=holdMessageUntil){
+    if(powerMode==3)message="休眠中";
+    else if(temperature>=2&&!recording())message="相机过热";
+    else message=recording()?"录像中":"已连接";
+   }
    link.changed();
   } else if(modeRequest!=null&&modeRequest.matches(f)&&p.length>=1){
-   if(p[0]!=0){message="相机拒绝模式切换："+(p[0]&255);pendingMode=false;modeRequest=null;desiredMode=-1;}
+   if(p[0]!=0){message="相机拒绝模式切换："+(p[0]&255);holdMessageUntil=now+3500;pendingMode=false;modeRequest=null;desiredMode=-1;}
    else message="等待模式确认…";
    link.changed();
   } else if(record!=null&&record.matches(f)&&p.length>=1){
-   if(p[0]!=0){message="相机拒绝录像命令："+(p[0]&255);pendingRecord=false;record=null;desired=null;}
+   if(p[0]!=0){message="相机拒绝录像命令："+(p[0]&255);holdMessageUntil=now+3500;pendingRecord=false;record=null;desired=null;}
    else {
     message="等待确认…";
     if (photoMode()) {

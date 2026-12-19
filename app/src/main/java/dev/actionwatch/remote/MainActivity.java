@@ -28,7 +28,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  private final ArrayDeque<byte[]> writes=new ArrayDeque<>();private boolean writing,scanning,connecting;private int mtu=23;
  private long setupDeadline,writeDeadline;private int generation;
  private TextView status,details,gpsDetails,cameraTitle,notice;
- private Button scan,record,gpsButton,delayButton,delayToggleButton;private TextView modeButton;private LinearLayout modeArea,delayRow;
+ private Button scan,record,gpsButton,delayButton,delayToggleButton,highlightButton;private TextView modeButton;private LinearLayout modeArea,delayRow;
  private LinearLayout root,recordDock;private ScrollView scroll;private String page="home";
  private static final int AMBER=0xffffca7a,INK=0xff261800,SURFACE=0xff20201d,MUTED=0xffbbb8b2;
  private String deviceName="Action 遥控";
@@ -41,21 +41,38 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  private int gpsPermissionGeneration=-1;private LinearLayout devices;
  private static final int DJI_MANUFACTURER_ID=0x08AA;
  private static final int[] PHOTO_DELAY_MS={500,1000,2000,3000,5000,10000};
+ private static final long LONG_RUN_MS=8L*60*60*1000;
  private final Set<String> seen=new HashSet<>();
- private boolean showAllDevices,keepAliveBg,photoDelayEnabled;
+ private boolean showAllDevices,keepAliveBg,photoDelayEnabled,overheatNotified,storageFullNotified,longRunNotified;
  private String pairedAddress,pairedName,pendingAddress;
  private int photoDelayMs;
- private long localCountdownEnd;
+ private long localCountdownEnd,appStartMs;
  private long now(){return SystemClock.elapsedRealtime();}
  private boolean hasActiveLink(){return gatt!=null||fake!=null||connecting;}
  private void syncKeepAliveService(){if(keepAliveBg&&hasActiveLink())KeepAliveService.start(this,"已连接 "+deviceName);else KeepAliveService.stop(this);}
  private static String formatDelay(int ms){return ms==500?"0.5s":(ms/1000)+"s";}
  private long localCountdownRemainingMs(long t){return localCountdownEnd<=0?0:Math.max(0,localCountdownEnd-t);}
  private void cancelLocalCountdown(){localCountdownEnd=0;h.removeCallbacks(localShutter);}
+ private boolean isStorageFull(){return session.remainCapacityMb>=0&&(session.remainCapacityMb==0||(session.photoMode()&&session.remainPhotos==0)||(session.videoMode()&&session.remainTimeSec==0));}
+ private void checkAlerts(long t){
+  if(!longRunNotified&&appStartMs>0&&t-appStartMs>=LONG_RUN_MS){
+   longRunNotified=true;
+   KeepAliveService.notifyAlert(this,KeepAliveService.ALERT_LONG_RUNNING,"Action 遥控已运行 8 小时","应用长时间未关闭，如不再拍摄建议断开连接以节省电量");
+  }
+  if(!session.fresh(t))return;
+  if(session.temperature>=2){
+   if(!overheatNotified){overheatNotified=true;KeepAliveService.notifyAlert(this,KeepAliveService.ALERT_OVERHEAT,"相机过热警告","相机温度过高，已暂停拍摄，请检查散热");}
+  }else{overheatNotified=false;}
+  if(isStorageFull()){
+   if(!storageFullNotified){storageFullNotified=true;KeepAliveService.notifyAlert(this,KeepAliveService.ALERT_STORAGE_FULL,"相机存储已满","存储空间不足，无法继续拍摄，请清理内存卡");}
+  }else{storageFullNotified=false;}
+ }
+ private final Runnable longRunReminder=()->checkAlerts(now());
  private final Runnable localShutter=new Runnable(){public void run(){if(localCountdownEnd<=0)return;localCountdownEnd=0;if(session.photoMode()&&session.canRecord(now()))session.toggle(now());render();}};
  private final Runnable gpsTicker=new Runnable(){public void run(){pushGps();h.postDelayed(this,100);}};
- private final Runnable ticker=new Runnable(){public void run(){long t=now();if(fake!=null)for(byte[] b:fake.tick(t))session.receive(b,t);session.tick(t);if(localCountdownEnd>0&&(!session.photoMode()||!session.canRecord(t)))cancelLocalCountdown();if(connecting&&t>setupDeadline)close("蓝牙连接/服务初始化超时");if(writing&&t>writeDeadline)close("蓝牙写入超时；结果未知，请查看相机");render();h.postDelayed(this,localCountdownEnd>0?150:500);}};
+ private final Runnable ticker=new Runnable(){public void run(){long t=now();if(fake!=null)for(byte[] b:fake.tick(t))session.receive(b,t);session.tick(t);checkAlerts(t);if(localCountdownEnd>0&&(!session.photoMode()||!session.canRecord(t)))cancelLocalCountdown();if(connecting&&t>setupDeadline)close("蓝牙连接/服务初始化超时");if(writing&&t>writeDeadline)close("蓝牙写入超时；结果未知，请查看相机");render();h.postDelayed(this,localCountdownEnd>0?150:500);}};
  @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+  appStartMs=now();h.postDelayed(longRunReminder,LONG_RUN_MS);
   SharedPreferences sp=getSharedPreferences("settings",MODE_PRIVATE);
   keepAliveBg=sp.getBoolean("keep_alive_bg",true);
   pairedAddress=sp.getString("paired_address",null);
@@ -74,7 +91,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  private void add(View v,int height,int top){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,height<0?height:dp(height));lp.topMargin=dp(top);root.addView(v,lp);}
  private void showPage(String name){
   if(!name.equals("home")&&scanning){stopScan();seen.clear();session.message="扫描已暂停";}
-  page=name;recordDock=null;notice=null;status=null;details=null;gpsDetails=null;cameraTitle=null;scan=null;record=null;modeButton=null;modeArea=null;gpsButton=null;delayRow=null;delayButton=null;delayToggleButton=null;modeChoices.clear();
+  page=name;recordDock=null;notice=null;status=null;details=null;gpsDetails=null;cameraTitle=null;scan=null;record=null;modeButton=null;modeArea=null;gpsButton=null;delayRow=null;delayButton=null;delayToggleButton=null;highlightButton=null;modeChoices.clear();
   scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(Color.BLACK);
   root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(18),dp(8),dp(18),dp(16));scroll.addView(root);
   if(name.equals("home"))buildHome();
@@ -113,6 +130,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
   delayToggleButton=button("关");delayToggleButton.setSingleLine(true);delayToggleButton.setOnClickListener(v->togglePhotoDelay());
   LinearLayout.LayoutParams tlp=new LinearLayout.LayoutParams(dp(64),dp(48));tlp.leftMargin=dp(8);delayRow.addView(delayToggleButton,tlp);
   add(delayRow,48,8);
+  highlightButton=button("★ 打高光标记");highlightButton.setTextColor(AMBER);highlightButton.setSingleLine(true);add(highlightButton,48,8);highlightButton.setOnClickListener(v->{if(session.sendHighlight(now()))Toast.makeText(this,"已打高光标记",Toast.LENGTH_SHORT).show();});
   gpsButton=button("GPS 已关闭");gpsButton.setCompoundDrawables(icon(R.drawable.ic_location_on,MUTED,20),null,icon(R.drawable.ic_chevron_right,MUTED,16),null);gpsButton.setCompoundDrawablePadding(dp(4));gpsButton.setSingleLine(true);gpsButton.setEllipsize(TextUtils.TruncateAt.END);add(gpsButton,48,8);gpsButton.setOnClickListener(v->showPage("gps"));
   record=button("开始录像");record.setTextSize(20);record.setTypeface(null,Typeface.BOLD);record.setTextColor(INK);record.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000),shape(AMBER,44),null));record.setCompoundDrawables(icon(R.drawable.ic_radio_button_checked,INK,24),null,null,null);record.setCompoundDrawablePadding(dp(8));record.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->centerRecordContent());add(record,88,12);record.setOnClickListener(v->onRecordClick());
   scan=button("连接相机");scan.setTextColor(INK);scan.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000),shape(AMBER,32),null));add(scan,64,20);scan.setOnClickListener(v->connectOrScan());
@@ -223,12 +241,13 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  }
  @Override public void send(byte[] bytes){if(fake!=null){SimulatedCamera peer=fake;int token=generation;List<byte[]> reply=peer.accept(bytes,now());h.post(()->{if(token==generation&&fake==peer)for(byte[] b:reply)session.receive(b,now());});return;}if(gatt==null||tx==null){close("蓝牙未就绪");return;}int size=Math.max(20,mtu-3);for(int i=0;i<bytes.length;i+=size)writes.add(Arrays.copyOfRange(bytes,i,Math.min(bytes.length,i+size)));pump();}
  private void pump(){if(writing||writes.isEmpty()||gatt==null||tx==null)return;byte[] data=writes.remove();tx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);tx.setValue(data);writing=true;writeDeadline=now()+3500;try{if(!gatt.writeCharacteristic(tx))close("BLE写入未被接受；请查看相机");}catch(SecurityException e){close("蓝牙权限已撤回");}}
- @Override public void close(String reason){if(activeDialog!=null)activeDialog.dismiss();generation++;cancelLocalCountdown();gpsGate.reset();gpsPermissionGeneration=-1;if(gps!=null)gps.stop();fake=null;simulationGps=false;freezeSimulationGps=false;fakeFix=null;gpsSent=0;stopScan();connecting=false;writing=false;writes.clear();mtu=23;tx=null;pendingAddress=null;BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(SecurityException ignored){}try{old.close();}catch(SecurityException ignored){}}KeepAliveService.stop(this);session.reset();deviceName="Action 遥控";session.message=reason;render();}
+ @Override public void close(String reason){if(activeDialog!=null)activeDialog.dismiss();generation++;cancelLocalCountdown();overheatNotified=false;storageFullNotified=false;gpsGate.reset();gpsPermissionGeneration=-1;if(gps!=null)gps.stop();fake=null;simulationGps=false;freezeSimulationGps=false;fakeFix=null;gpsSent=0;stopScan();connecting=false;writing=false;writes.clear();mtu=23;tx=null;pendingAddress=null;BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(SecurityException ignored){}try{old.close();}catch(SecurityException ignored){}}KeepAliveService.stop(this);session.reset();deviceName="Action 遥控";session.message=reason;render();}
  @Override public void changed(){
   if(gatt!=null&&fake==null&&pendingAddress!=null&&session.stage==RemoteSession.Stage.READY){
    pairedAddress=pendingAddress;pairedName=deviceName;pendingAddress=null;
    getSharedPreferences("settings",MODE_PRIVATE).edit().putString("paired_address",pairedAddress).putString("paired_name",pairedName).apply();
   }
+  checkAlerts(now());
   render();
  }
  private void render(){
@@ -236,8 +255,21 @@ public class MainActivity extends Activity implements RemoteSession.Link {
   boolean gpsOn=simulationGps||(gps!=null&&gps.active());
   GpsData.Fix f=fake!=null?fakeFix:gps==null?null:gps.fix();boolean valid=GpsData.invalidReason(f,now())==null;
   String gpsState=gpsOn?(valid?"定位正常":"正在定位"):(gps==null?"已关闭":gps.message);
-  if(status!=null){boolean longMessage=session.message.length()>14;notice.setVisibility(longMessage?View.VISIBLE:View.GONE);notice.setText(longMessage?session.message:"");status.setText((fake!=null?"模拟 · ":"")+(longMessage?(session.fresh(now())?"已连接":hasTransport?"连接中":"未连接"):session.message));status.setTextColor(fake!=null?AMBER:session.fresh(now())?0xffa6e7c4:MUTED);cameraTitle.setText(hasTransport||pairedName==null?deviceName:pairedName);}
-  if(details!=null){details.setVisibility(hasTransport?View.VISIBLE:View.GONE);details.setText(session.recording()?String.format(Locale.ROOT,"%02d:%02d",session.seconds/60,session.seconds%60):RemoteSession.modeName(session.mode));}
+  if(status!=null){
+   boolean longMessage=session.message.length()>14;
+   notice.setVisibility(longMessage?View.VISIBLE:View.GONE);
+   notice.setText(longMessage?session.message:"");
+   boolean full=session.fresh(now())&&isStorageFull();
+   String base=(fake!=null?"模拟 · ":"")+(full?"存储已满":longMessage?(session.fresh(now())?"已连接":hasTransport?"连接中":"未连接"):session.message);
+   if(session.fresh(now())&&session.battery>=0){
+    base+=" · "+session.battery+"%";
+    if(session.remainCapacityMb>=0)base+=" · "+(session.remainCapacityMb>=1024?String.format(Locale.ROOT,"%.0fG",session.remainCapacityMb/1024.0):session.remainCapacityMb+"M");
+   }
+   status.setText(base);
+   status.setTextColor((session.temperature>=2||full)?0xffff7b6b:(fake!=null||session.powerMode==3)?AMBER:session.fresh(now())?0xffa6e7c4:MUTED);
+   cameraTitle.setText(hasTransport||pairedName==null?deviceName:pairedName);
+  }
+  if(details!=null){details.setVisibility(hasTransport?View.VISIBLE:View.GONE);details.setText(session.powerMode==3?"已休眠":session.recording()?String.format(Locale.ROOT,"%02d:%02d",session.seconds/60,session.seconds%60):RemoteSession.modeName(session.mode));}
   if(recordDock!=null)recordDock.setVisibility(hasTransport?View.VISIBLE:View.GONE);
   long localRemMs=localCountdownRemainingMs(now());
   if(record!=null){
@@ -260,7 +292,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
    centerRecordContent();
   }
   if(delayRow!=null){
-   boolean showDelay=hasTransport&&session.photoMode();
+   boolean showDelay=hasTransport&&session.photoMode()&&session.powerMode!=3;
    delayRow.setVisibility(showDelay?View.VISIBLE:View.GONE);
    boolean canEditDelay=localRemMs==0&&session.canRecord(now());
    delayButton.setEnabled(canEditDelay);
@@ -270,6 +302,12 @@ public class MainActivity extends Activity implements RemoteSession.Link {
    delayToggleButton.setAlpha(canEditDelay?1f:0.5f);
    delayToggleButton.setText(photoDelayEnabled?"开":"关");
    delayToggleButton.setTextColor(photoDelayEnabled?AMBER:MUTED);
+  }
+  if(highlightButton!=null){
+   boolean showHighlight=hasTransport&&session.recording();
+   highlightButton.setVisibility(showHighlight?View.VISIBLE:View.GONE);
+   highlightButton.setEnabled(session.canHighlight(now()));
+   highlightButton.setAlpha(highlightButton.isEnabled()?1f:0.5f);
   }
   if(modeArea!=null){modeArea.setVisibility(hasTransport?View.VISIBLE:View.GONE);modeArea.setEnabled(localRemMs==0&&session.canSwitchMode(now()));modeArea.setContentDescription(RemoteSession.modeName(session.mode)+"，切换模式");}
   if(modeButton!=null){modeButton.setVisibility(hasTransport?View.VISIBLE:View.GONE);modeButton.setEnabled(localRemMs==0&&session.canSwitchMode(now()));modeButton.setAlpha(modeButton.isEnabled()?1f:0.5f);modeButton.setText(session.pendingMode?"正在切换…":"切换模式");}
@@ -299,7 +337,8 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  }
  private void onRecordClick(){
   if(localCountdownEnd>0){cancelLocalCountdown();render();return;}
-  long t=now();if(!session.canRecord(t))return;
+  long t=now();
+  if(!session.canRecord(t))return;
   if(session.photoMode()&&photoDelayEnabled&&photoDelayMs>0){
    localCountdownEnd=t+photoDelayMs;
    h.removeCallbacks(localShutter);h.postDelayed(localShutter,photoDelayMs);
