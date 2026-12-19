@@ -39,11 +39,16 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  private SimulatedCamera fake;private boolean simulationGps,freezeSimulationGps;
  private GpsData.Fix fakeFix;private long nextFakeFix;private long gpsSent;
  private int gpsPermissionGeneration=-1;private LinearLayout devices;
+ private static final int DJI_MANUFACTURER_ID=0x08AA;
  private final Set<String> seen=new HashSet<>();
+ private boolean showAllDevices,keepAliveBg;
  private long now(){return SystemClock.elapsedRealtime();}
+ private boolean hasActiveLink(){return gatt!=null||fake!=null||connecting;}
+ private void syncKeepAliveService(){if(keepAliveBg&&hasActiveLink())KeepAliveService.start(this,"已连接 "+deviceName);else KeepAliveService.stop(this);}
  private final Runnable gpsTicker=new Runnable(){public void run(){pushGps();h.postDelayed(this,100);}};
  private final Runnable ticker=new Runnable(){public void run(){if(fake!=null)for(byte[] b:fake.tick(now()))session.receive(b,now());session.tick(now());if(connecting&&now()>setupDeadline)close("蓝牙连接/服务初始化超时");if(writing&&now()>writeDeadline)close("蓝牙写入超时；结果未知，请查看相机");render();h.postDelayed(this,500);}};
  @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+  keepAliveBg=getSharedPreferences("settings",MODE_PRIVATE).getBoolean("keep_alive_bg",true);
   BluetoothManager manager=(BluetoothManager)getSystemService(BLUETOOTH_SERVICE);adapter=manager==null?null:manager.getAdapter();
   gps=new GpsController(this,()->render());
   showPage("home");
@@ -96,13 +101,14 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  }
  private void buildSettings(){
   Button connection=button(gatt!=null||fake!=null||connecting||scanning?"断开连接":"连接相机");add(connection,56,12);connection.setOnClickListener(v->{if(gatt!=null||fake!=null||connecting||scanning){close("已断开");showPage("home");}else{showPage("home");requestScan();}});
+  Button bg=button("后台保持连接："+(keepAliveBg?"开":"关"));add(bg,56,8);bg.setOnClickListener(v->{keepAliveBg=!keepAliveBg;getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("keep_alive_bg",keepAliveBg).apply();bg.setText("后台保持连接："+(keepAliveBg?"开":"关"));syncKeepAliveService();});
   Button about=button("关于");add(about,48,8);about.setOnClickListener(v->showPage("about"));
   if(debugGate.enabled()){Button debug=button("Debug");add(debug,48,8);debug.setOnClickListener(v->showPage("debug"));}
  }
  private void buildAbout(){
   add(text("Action 手表遥控",18),-2,16);
   Button version=button("版本 0.3");add(version,56,12);version.setOnClickListener(v->{if(debugGate.tap(now())){Toast.makeText(this,"调试菜单已开启",Toast.LENGTH_SHORT).show();showPage("settings");}});
-  TextView note=text("退出应用会断开连接并停止GPS。正在录制的视频请在相机上结束。",14);note.setTextColor(MUTED);add(note,-2,16);
+  TextView note=text("可在设置中切换后台保持连接。彻底退出应用会断开连接并停止GPS。正在录制的视频请在相机上结束。",14);note.setTextColor(MUTED);add(note,-2,16);
  }
  private void buildModes(){
   int[] values={1,0,2,5,10,40};
@@ -116,22 +122,33 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  }
  private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  private boolean permissions(){if(Build.VERSION.SDK_INT>=31)return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)==PackageManager.PERMISSION_GRANTED&&checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)==PackageManager.PERMISSION_GRANTED;return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
- private void requestScan(){
+ private void requestScan(){requestScan(false);}
+ private void requestScan(boolean allDevices){
   if(!page.equals("home"))showPage("home");
   if(!permissions()){requestPermissions(Build.VERSION.SDK_INT>=31?new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}:new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},7);return;}
   try{if(adapter==null){session.message="设备不支持蓝牙";render();return;}if(!adapter.isEnabled()){session.message="请在手表设置开启蓝牙";render();return;}
-   close("扫描中…");devices.removeAllViews();seen.clear();scanner=adapter.getBluetoothLeScanner();if(scanner==null){close("蓝牙扫描不可用");return;}
+   close("扫描中…");devices.removeAllViews();seen.clear();showAllDevices=allDevices;scanner=adapter.getBluetoothLeScanner();if(scanner==null){close("蓝牙扫描不可用");return;}
    scanning=true;scan.setEnabled(false);scanCallback=newScanCallback(generation);scanner.startScan(null,new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),scanCallback);
-   int token=generation;h.postDelayed(()->{if(token!=generation||!scanning)return;stopScan();session.message=seen.isEmpty()?"未发现设备：检查相机蓝牙、定位开关和权限":"扫描结束，请选择你的相机";render();},12000);
+   int token=generation;h.postDelayed(()->{if(token!=generation||!scanning)return;stopScan();
+    if(seen.isEmpty()){
+     session.message=showAllDevices?"未发现设备：检查相机蓝牙、定位开关和权限":"未发现相机，可重试或扫描全部设备";
+     if(!showAllDevices&&devices!=null){Button all=button("扫描全部 BLE 设备");all.setOnClickListener(v->requestScan(true));devices.addView(all);}
+    }else{session.message="扫描结束，请选择你的相机";}
+    render();},12000);
   }catch(SecurityException e){close("缺少蓝牙/定位权限，请在设置允许");}catch(RuntimeException e){close("扫描失败："+e.getClass().getSimpleName());}
+ }
+ private static boolean isCameraCandidate(String name,ScanRecord record){
+  if(name!=null){String n=name.toLowerCase(Locale.ROOT);if(n.contains("osmo")||n.contains("action")||n.contains("dji"))return true;}
+  return record!=null&&record.getManufacturerSpecificData(DJI_MANUFACTURER_ID)!=null;
  }
  @Override public void onRequestPermissionsResult(int code,String[] ps,int[] results){super.onRequestPermissionsResult(code,ps,results);if(code==8){if(gpsPermissionGeneration==generation&&fake==null&&session.fresh(now())){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)gps.start();else gps.message="未获精确定位，GPS保持关闭";}gpsPermissionGeneration=-1;render();return;}if(code==7){if(permissions()){if(page.equals("home"))requestScan();else{session.message="权限已允许，请连接相机";render();}}else{session.message="权限未允许；可再次扫描或在设置中授权";render();}}}
  private ScanCallback newScanCallback(final int token){return new ScanCallback(){
   @Override public void onScanResult(int callbackType,ScanResult r){h.post(()->{
    if(!scanning||token!=generation)return;
    try{BluetoothDevice d=r.getDevice();String address=d.getAddress();if(seen.contains(address)||seen.size()>=30)return;
-    String name=r.getScanRecord()==null?null:r.getScanRecord().getDeviceName();if(name==null)name=d.getName();
-    // No service-only filter: camera advertisements differ by firmware. User explicitly chooses.
+    ScanRecord record=r.getScanRecord();
+    String name=record==null?null:record.getDeviceName();if(name==null)name=d.getName();
+    if(!showAllDevices&&!isCameraCandidate(name,record))return;
     if(name==null)name="未命名 BLE 设备";seen.add(address);Button b=button(name+"\n"+address+" · "+r.getRssi()+" dBm");devices.addView(b);b.setOnClickListener(v->connect(d));
    }catch(SecurityException e){close("蓝牙权限已撤回");}
   });}
@@ -140,7 +157,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  private void stopScan(){if(scanning&&scanner!=null){try{scanner.stopScan(scanCallback);}catch(SecurityException ignored){}}scanning=false;}
  private void connect(BluetoothDevice d){
   close("正在连接…");devices.removeAllViews();connecting=true;setupDeadline=now()+18000;
-  try{String n=d.getName();deviceName=n==null?"Action 相机":n;gatt=d.connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE);if(gatt==null)close("无法创建蓝牙连接");}catch(SecurityException e){close("蓝牙权限不足");}render();
+  try{String n=d.getName();deviceName=n==null?"Action 相机":n;gatt=d.connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE);if(gatt==null)close("无法创建蓝牙连接");else syncKeepAliveService();}catch(SecurityException e){close("蓝牙权限不足");}render();
  }
  private boolean current(BluetoothGatt g){return g==gatt;}
  private final BluetoothGattCallback callback=new BluetoothGattCallback(){
@@ -167,7 +184,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  }
  @Override public void send(byte[] bytes){if(fake!=null){SimulatedCamera peer=fake;int token=generation;List<byte[]> reply=peer.accept(bytes,now());h.post(()->{if(token==generation&&fake==peer)for(byte[] b:reply)session.receive(b,now());});return;}if(gatt==null||tx==null){close("蓝牙未就绪");return;}int size=Math.max(20,mtu-3);for(int i=0;i<bytes.length;i+=size)writes.add(Arrays.copyOfRange(bytes,i,Math.min(bytes.length,i+size)));pump();}
  private void pump(){if(writing||writes.isEmpty()||gatt==null||tx==null)return;byte[] data=writes.remove();tx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);tx.setValue(data);writing=true;writeDeadline=now()+3500;try{if(!gatt.writeCharacteristic(tx))close("BLE写入未被接受；请查看相机");}catch(SecurityException e){close("蓝牙权限已撤回");}}
- @Override public void close(String reason){if(activeDialog!=null)activeDialog.dismiss();generation++;gpsGate.reset();gpsPermissionGeneration=-1;if(gps!=null)gps.stop();fake=null;simulationGps=false;freezeSimulationGps=false;fakeFix=null;gpsSent=0;stopScan();connecting=false;writing=false;writes.clear();mtu=23;tx=null;BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(SecurityException ignored){}try{old.close();}catch(SecurityException ignored){}}session.reset();deviceName="Action 遥控";session.message=reason;render();}
+ @Override public void close(String reason){if(activeDialog!=null)activeDialog.dismiss();generation++;gpsGate.reset();gpsPermissionGeneration=-1;if(gps!=null)gps.stop();fake=null;simulationGps=false;freezeSimulationGps=false;fakeFix=null;gpsSent=0;stopScan();connecting=false;writing=false;writes.clear();mtu=23;tx=null;BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(SecurityException ignored){}try{old.close();}catch(SecurityException ignored){}}KeepAliveService.stop(this);session.reset();deviceName="Action 遥控";session.message=reason;render();}
  @Override public void changed(){render();}
  private void render(){
   boolean hasTransport=gatt!=null||fake!=null||connecting;
@@ -177,7 +194,20 @@ public class MainActivity extends Activity implements RemoteSession.Link {
   if(status!=null){boolean longMessage=session.message.length()>14;notice.setVisibility(longMessage?View.VISIBLE:View.GONE);notice.setText(longMessage?session.message:"");status.setText((fake!=null?"模拟 · ":"")+(longMessage?(session.fresh(now())?"已连接":hasTransport?"连接中":"未连接"):session.message));status.setTextColor(fake!=null?AMBER:session.fresh(now())?0xffa6e7c4:MUTED);cameraTitle.setText(deviceName);}
   if(details!=null){details.setVisibility(hasTransport?View.VISIBLE:View.GONE);details.setText(session.recording()?String.format(Locale.ROOT,"%02d:%02d",session.seconds/60,session.seconds%60):RemoteSession.modeName(session.mode));}
   if(recordDock!=null)recordDock.setVisibility(hasTransport?View.VISIBLE:View.GONE);
-  if(record!=null){record.setVisibility(hasTransport?View.VISIBLE:View.GONE);record.setEnabled(session.canRecord(now()));record.setAlpha(record.isEnabled()?1f:0.5f);record.setText(session.pendingRecord?(session.recording()?"正在停止…":"正在开始…"):session.recording()?"停止录像":"开始录像");record.setCompoundDrawables(icon(session.recording()?R.drawable.ic_stop:R.drawable.ic_radio_button_checked,INK,28),null,null,null);centerRecordContent();}
+  if(record!=null){
+   record.setVisibility(hasTransport?View.VISIBLE:View.GONE);
+   record.setEnabled(session.canRecord(now()));
+   record.setAlpha(record.isEnabled()?1f:0.5f);
+   String text;
+   if(session.photoMode()){
+    text=session.pendingRecord?"正在拍照…":"开始拍照";
+   }else{
+    text=session.pendingRecord?(session.recording()?"正在停止…":"正在开始…"):session.recording()?"停止录像":"开始录像";
+   }
+   record.setText(text);
+   record.setCompoundDrawables(icon(session.recording()?R.drawable.ic_stop:R.drawable.ic_radio_button_checked,INK,28),null,null,null);
+   centerRecordContent();
+  }
   if(modeArea!=null){modeArea.setVisibility(hasTransport?View.VISIBLE:View.GONE);modeArea.setEnabled(session.canSwitchMode(now()));modeArea.setContentDescription(RemoteSession.modeName(session.mode)+"，切换模式");}
   if(modeButton!=null){modeButton.setVisibility(hasTransport?View.VISIBLE:View.GONE);modeButton.setEnabled(session.canSwitchMode(now()));modeButton.setAlpha(modeButton.isEnabled()?1f:0.5f);modeButton.setText(session.pendingMode?"正在切换…":"切换模式");}
   if(scan!=null){scan.setVisibility(hasTransport?View.GONE:View.VISIBLE);scan.setEnabled(!scanning);scan.setText(scanning?"扫描中…":"连接相机");}
@@ -223,8 +253,8 @@ public class MainActivity extends Activity implements RemoteSession.Link {
   String[] options={"恢复正常响应","下条指令：拒绝","下条指令：仅应答","下条指令：丢包","下条指令：错序应答","暂停/恢复状态","暂停/恢复GPS","模拟断连"};
   showDialog(new AlertDialog.Builder(this).setTitle("模拟测试").setItems(options,(d,index)->{if(fake!=peer)return;if(index<5)peer.nextFault=SimulatedCamera.Fault.values()[index];else if(index==5)peer.sendStatus=!peer.sendStatus;else if(index==6)freezeSimulationGps=!freezeSimulationGps;else close("模拟设备已断开");render();}).setNegativeButton("取消",null));
  }
- @Override protected void onStart(){super.onStart();h.removeCallbacks(ticker);h.removeCallbacks(gpsTicker);h.post(ticker);h.post(gpsTicker);}
- @Override protected void onStop(){super.onStop();h.removeCallbacks(ticker);h.removeCallbacks(gpsTicker);debugGate.disable();close("已断开，请重新连接");showPage("home");}
+ @Override protected void onStart(){super.onStart();h.removeCallbacks(ticker);h.removeCallbacks(gpsTicker);h.post(ticker);h.post(gpsTicker);render();}
+ @Override protected void onStop(){super.onStop();if(keepAliveBg&&hasActiveLink()){stopScan();syncKeepAliveService();}else{h.removeCallbacks(ticker);h.removeCallbacks(gpsTicker);debugGate.disable();close(hasActiveLink()?"已断开，请重新连接":"未连接");showPage("home");}}
  @Override public void onBackPressed(){if(!page.equals("home"))showPage(page.equals("about")||page.equals("debug")?"settings":"home");else super.onBackPressed();}
- @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);super.onDestroy();}
+ @Override protected void onDestroy(){KeepAliveService.stop(this);close("已断开");h.removeCallbacksAndMessages(null);super.onDestroy();}
 }

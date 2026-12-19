@@ -31,13 +31,14 @@ public final class RemoteSession {
  public boolean fresh(long now){return stage==Stage.READY&&now-lastStatus<3500;}
  public boolean recording(){return cameraStatus==3&&videoMode();}
  public boolean videoMode(){return mode==0||mode==1||mode==2||mode==0x0a||mode==0x28;}
- public boolean canRecord(long now){return fresh(now)&&powerMode==0&&!pendingRecord&&!pendingMode&&videoMode()&&(cameraStatus==1||cameraStatus==3||cameraStatus==5)&&(recording()||temperature<2);}
+ public boolean photoMode(){return mode==5;}
+ public boolean canRecord(long now){return fresh(now)&&powerMode==0&&!pendingRecord&&!pendingMode&&(videoMode()||photoMode())&&(cameraStatus==1||cameraStatus==3||cameraStatus==5)&&(recording()||temperature<2);}
  public void toggle(long now){
   if(!canRecord(now))return;
   desired=!recording();pendingRecord=true;
   byte[] p=new byte[9];System.arraycopy(cameraId,0,p,0,4);p[4]=(byte)(desired?0:1);
   int seq=sequence.next();record=new Protocol.Pending(seq,0x1d,3,now+6000);
-  message=desired?"正在开始录像…":"正在停止录像…";
+  message=photoMode()?"正在拍照…":(desired?"正在开始录像…":"正在停止录像…");
   link.send(Protocol.frame(0x1d,3,1,seq,p));link.changed();
  }
  public static String modeName(int value){switch(value){case 0:return "慢动作";case 1:return "普通录像";case 2:return "延时摄影";case 5:return "拍照";case 10:return "运动延时";case 40:return "低光视频";default:return value<0?"等待同步":"其他模式";}}
@@ -85,7 +86,13 @@ public final class RemoteSession {
    link.changed();
   } else if(record!=null&&record.matches(f)&&p.length>=1){
    if(p[0]!=0){message="相机拒绝录像命令："+(p[0]&255);pendingRecord=false;record=null;desired=null;}
-   else message="等待录像确认…";
+   else {
+    message="等待确认…";
+    if (photoMode()) {
+     // 拍照命令发送成功，因为拍照没有持续状态，相机可能会很快恢复就绪，立刻清除 pending 状态
+     pendingRecord=false;record=null;desired=null;
+    }
+   }
    link.changed();
   }
  }

@@ -1,7 +1,31 @@
 plugins { id 'com.android.application' }
 android {
- namespace 'dev.actionwatch.remote'
- compileSdk 35
- defaultConfig { applicationId 'dev.actionwatch.remote'; minSdk 26; targetSdk 35; versionCode 3; versionName '0.3-prototype' }
- compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    namespace 'dev.actionwatch.remote'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.actionwatch.remote'
+        minSdk 26
+        targetSdk 35
+        versionCode 3
+        versionName '0.3-prototype'
+    }
+    signingConfigs {
+        release {
+            storeFile file('release.keystore')
+            storePassword 'actionwatchpass'
+            keyAlias 'actionwatch'
+            keyPassword 'actionwatchpass'
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
 }
