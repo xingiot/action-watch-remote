@@ -17,19 +17,22 @@ public final class RemoteSession {
  private final Protocol.Decoder decoder=new Protocol.Decoder();
  private final Protocol.Sequence sequence=new Protocol.Sequence();
  private Protocol.Pending pairing,record,modeRequest;
- private byte[] ownId=new byte[4],cameraId;
+ private byte[] ownId=new byte[4],cameraId,lastIdentity;
+ private int lastCode;
+ private boolean silentReconnect;
  private long stageDeadline,lastStatus,holdMessageUntil;
  public RemoteSession(Link link){this.link=link;}
  public void start(byte[] identity,int code,long now){start(identity,code,true,now);}
  public void start(byte[] identity,int code,boolean requireVerify,long now){
   reset();stage=Stage.PAIRING;stageDeadline=now+45000;
+  lastIdentity=Arrays.copyOf(identity,identity.length);lastCode=code;silentReconnect=!requireVerify;
   ownId=Arrays.copyOf(identity,4);
   byte[] p=new byte[33];System.arraycopy(ownId,0,p,0,4);p[4]=6;System.arraycopy(identity,4,p,5,6);p[26]=(byte)(requireVerify?1:0);Protocol.put(p,27,code,2);
   int seq=sequence.next();pairing=new Protocol.Pending(seq,0,0x19,stageDeadline);
   message=requireVerify?String.format(Locale.ROOT,"请在相机确认配对码 %04d",code):"正在自动重连…";
   link.send(Protocol.frame(0,0x19,2,seq,p));link.changed();
  }
- public void reset(){stage=Stage.OFF;decoder.clear();pairing=null;record=null;modeRequest=null;pendingMode=false;desiredMode=-1;pendingRecord=false;desired=null;cameraId=null;mode=-1;cameraStatus=-1;battery=-1;seconds=0;photoCountdown=0;temperature=0;powerMode=-1;remainCapacityMb=-1;remainPhotos=-1;remainTimeSec=-1;lastStatus=0;holdMessageUntil=0;}
+ public void reset(){stage=Stage.OFF;decoder.clear();pairing=null;record=null;modeRequest=null;pendingMode=false;desiredMode=-1;pendingRecord=false;desired=null;cameraId=null;silentReconnect=false;mode=-1;cameraStatus=-1;battery=-1;seconds=0;photoCountdown=0;temperature=0;powerMode=-1;remainCapacityMb=-1;remainPhotos=-1;remainTimeSec=-1;lastStatus=0;holdMessageUntil=0;}
  public boolean fresh(long now){return stage==Stage.READY&&now-lastStatus<3500;}
  public boolean recording(){return cameraStatus==3&&videoMode();}
  public boolean videoMode(){return mode==0||mode==1||mode==2||mode==0x0a||mode==0x28;}
@@ -74,11 +77,17 @@ public final class RemoteSession {
   byte[] p=f.payload;
   if(stage==Stage.PAIRING&&f.set==0&&f.id==0x19){
    if(f.response()){
-    if(pairing!=null&&pairing.matches(f)&&p.length>=5&&p[4]!=0)link.close("相机拒绝连接请求："+(p[4]&255));
+    if(pairing!=null&&pairing.matches(f)&&p.length>=5&&p[4]!=0){
+     if(silentReconnect&&lastIdentity!=null){start(lastIdentity,lastCode,true,now);return;}
+     link.close("相机拒绝连接请求："+(p[4]&255));
+    }
     return;
    }
    if(p.length<33||p[26]!=2)return;
-   if(Protocol.u16(p,27)!=0){link.close("相机拒绝配对；请手动重新扫描");return;}
+   if(Protocol.u16(p,27)!=0){
+    if(silentReconnect&&lastIdentity!=null){start(lastIdentity,lastCode,true,now);return;}
+    link.close("相机拒绝配对；请手动重新扫描");return;
+   }
    cameraId=Arrays.copyOf(p,4);
    byte[] ack=new byte[9];System.arraycopy(ownId,0,ack,0,4);
    link.send(Protocol.frame(0,0x19,0x20,f.seq,ack));
