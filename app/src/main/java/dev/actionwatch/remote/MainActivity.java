@@ -43,10 +43,10 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  private static final int[] PHOTO_DELAY_MS={500,1000,2000,3000,5000,10000};
  private static final long LONG_RUN_MS=8L*60*60*1000;
  private final Set<String> seen=new HashSet<>();
- private boolean showAllDevices,keepAliveBg,photoDelayEnabled,overheatNotified,storageFullNotified,longRunNotified;
+ private boolean showAllDevices,keepAliveBg,quickLaunchShoot,photoDelayEnabled,overheatNotified,storageFullNotified,longRunNotified;
  private String pairedAddress,pairedName,pendingAddress;
  private int photoDelayMs;
- private long localCountdownEnd,appStartMs;
+ private long localCountdownEnd,appStartMs,lastShortcutMs;
  private long now(){return SystemClock.elapsedRealtime();}
  private boolean hasActiveLink(){return gatt!=null||fake!=null||connecting;}
  private void syncKeepAliveService(){if(keepAliveBg&&hasActiveLink())KeepAliveService.start(this,"已连接 "+deviceName);else KeepAliveService.stop(this);}
@@ -75,6 +75,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
   appStartMs=now();h.postDelayed(longRunReminder,LONG_RUN_MS);
   SharedPreferences sp=getSharedPreferences("settings",MODE_PRIVATE);
   keepAliveBg=sp.getBoolean("keep_alive_bg",true);
+  quickLaunchShoot=sp.getBoolean("quick_launch_shoot",true);
   pairedAddress=sp.getString("paired_address",null);
   pairedName=sp.getString("paired_name",null);
   photoDelayMs=sp.getInt("photo_delay_ms",3000);
@@ -139,6 +140,7 @@ public class MainActivity extends Activity implements RemoteSession.Link {
  private void buildSettings(){
   Button connection=button(gatt!=null||fake!=null||connecting||scanning?"断开连接":pairedAddress!=null?"重连相机":"连接相机");add(connection,56,12);connection.setOnClickListener(v->{if(gatt!=null||fake!=null||connecting||scanning){close("已断开");showPage("home");}else{showPage("home");connectOrScan();}});
   Button bg=button("后台保持连接："+(keepAliveBg?"开":"关"));add(bg,56,8);bg.setOnClickListener(v->{keepAliveBg=!keepAliveBg;getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("keep_alive_bg",keepAliveBg).apply();bg.setText("后台保持连接："+(keepAliveBg?"开":"关"));syncKeepAliveService();});
+  Button ql=button("快捷唤起即拍："+(quickLaunchShoot?"开":"关"));add(ql,56,8);ql.setOnClickListener(v->{quickLaunchShoot=!quickLaunchShoot;getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("quick_launch_shoot",quickLaunchShoot).apply();ql.setText("快捷唤起即拍："+(quickLaunchShoot?"开":"关"));});
   if(pairedAddress!=null){Button clear=button("清除配对");add(clear,56,8);clear.setOnClickListener(v->confirmClearPairing());}
   Button about=button("关于");add(about,48,8);about.setOnClickListener(v->showPage("about"));
   if(debugGate.enabled()){Button debug=button("Debug");add(debug,48,8);debug.setOnClickListener(v->showPage("debug"));}
@@ -379,6 +381,16 @@ public class MainActivity extends Activity implements RemoteSession.Link {
   if(!debugGate.enabled()||fake==null)return;final SimulatedCamera peer=fake;
   String[] options={"恢复正常响应","下条指令：拒绝","下条指令：仅应答","下条指令：丢包","下条指令：错序应答","暂停/恢复状态","暂停/恢复GPS","模拟断连"};
   showDialog(new AlertDialog.Builder(this).setTitle("模拟测试").setItems(options,(d,index)->{if(fake!=peer)return;if(index<5)peer.nextFault=SimulatedCamera.Fault.values()[index];else if(index==5)peer.sendStatus=!peer.sendStatus;else if(index==6)freezeSimulationGps=!freezeSimulationGps;else close("模拟设备已断开");render();}).setNegativeButton("取消",null));
+ }
+ @Override protected void onNewIntent(Intent intent){
+  super.onNewIntent(intent);
+  setIntent(intent);
+  if(!quickLaunchShoot||intent==null||intent.getBooleanExtra(KeepAliveService.EXTRA_FROM_NOTIFICATION,false))return;
+  long t=now();
+  if(t-lastShortcutMs<400)return;
+  lastShortcutMs=t;
+  if(!page.equals("home"))showPage("home");
+  if(localCountdownEnd>0||session.canRecord(t))onRecordClick();
  }
  @Override protected void onStart(){super.onStart();h.removeCallbacks(ticker);h.removeCallbacks(gpsTicker);h.post(ticker);h.post(gpsTicker);render();}
  @Override protected void onStop(){super.onStop();if(keepAliveBg&&hasActiveLink()){stopScan();syncKeepAliveService();}else{h.removeCallbacks(ticker);h.removeCallbacks(gpsTicker);debugGate.disable();close(hasActiveLink()?"已断开，请重新连接":"未连接");showPage("home");}}

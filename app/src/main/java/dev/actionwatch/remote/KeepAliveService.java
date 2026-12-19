@@ -12,7 +12,7 @@ public final class KeepAliveService extends Service {
  private static final String ALERT_CHANNEL="camera_alerts";
  private static final int NOTIFICATION_ID=1;
  public static final int ALERT_OVERHEAT=2,ALERT_STORAGE_FULL=3,ALERT_LONG_RUNNING=4;
- public static final String EXTRA_TITLE="title";
+ public static final String EXTRA_TITLE="title",EXTRA_FROM_NOTIFICATION="from_notification";
 
  public static void start(Context context,String title){
   try{
@@ -35,6 +35,7 @@ public final class KeepAliveService extends Service {
    nm.createNotificationChannel(ch);
    Intent open=new Intent(context,MainActivity.class);
    open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+   open.putExtra(EXTRA_FROM_NOTIFICATION,true);
    PendingIntent pi=PendingIntent.getActivity(context,id,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
    Notification n=new Notification.Builder(context,ALERT_CHANNEL)
     .setSmallIcon(R.drawable.ic_remote)
@@ -58,6 +59,7 @@ public final class KeepAliveService extends Service {
   }
   Intent open=new Intent(this,MainActivity.class);
   open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+  open.putExtra(EXTRA_FROM_NOTIFICATION,true);
   PendingIntent pi=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
   Notification n=new Notification.Builder(this,CHANNEL)
    .setSmallIcon(R.drawable.ic_remote)
