@@ -8,7 +8,7 @@ public final class RemoteSession {
  public enum Stage { OFF, PAIRING, STATUS, READY }
  public Stage stage=Stage.OFF;
  public String message="未连接";
- public int mode=-1,cameraStatus=-1,battery=-1,seconds=0,temperature=0,powerMode=-1;
+ public int mode=-1,cameraStatus=-1,battery=-1,seconds=0,photoCountdown=0,temperature=0,powerMode=-1;
  public boolean pendingRecord=false;
  public boolean pendingMode=false;private int desiredMode=-1;
  private Boolean desired;
@@ -19,20 +19,25 @@ public final class RemoteSession {
  private byte[] ownId=new byte[4],cameraId;
  private long stageDeadline,lastStatus;
  public RemoteSession(Link link){this.link=link;}
- public void start(byte[] identity,int code,long now){
+ public void start(byte[] identity,int code,long now){start(identity,code,true,now);}
+ public void start(byte[] identity,int code,boolean requireVerify,long now){
   reset();stage=Stage.PAIRING;stageDeadline=now+45000;
   ownId=Arrays.copyOf(identity,4);
-  byte[] p=new byte[33];System.arraycopy(ownId,0,p,0,4);p[4]=6;System.arraycopy(identity,4,p,5,6);p[26]=1;Protocol.put(p,27,code,2);
+  byte[] p=new byte[33];System.arraycopy(ownId,0,p,0,4);p[4]=6;System.arraycopy(identity,4,p,5,6);p[26]=(byte)(requireVerify?1:0);Protocol.put(p,27,code,2);
   int seq=sequence.next();pairing=new Protocol.Pending(seq,0,0x19,stageDeadline);
-  message=String.format(Locale.ROOT,"请在相机确认配对码 %04d",code);
+  message=requireVerify?String.format(Locale.ROOT,"请在相机确认配对码 %04d",code):"正在自动重连…";
   link.send(Protocol.frame(0,0x19,2,seq,p));link.changed();
  }
- public void reset(){stage=Stage.OFF;decoder.clear();pairing=null;record=null;modeRequest=null;pendingMode=false;desiredMode=-1;pendingRecord=false;desired=null;cameraId=null;mode=-1;cameraStatus=-1;battery=-1;seconds=0;temperature=0;powerMode=-1;lastStatus=0;}
+ public void reset(){stage=Stage.OFF;decoder.clear();pairing=null;record=null;modeRequest=null;pendingMode=false;desiredMode=-1;pendingRecord=false;desired=null;cameraId=null;mode=-1;cameraStatus=-1;battery=-1;seconds=0;photoCountdown=0;temperature=0;powerMode=-1;lastStatus=0;}
  public boolean fresh(long now){return stage==Stage.READY&&now-lastStatus<3500;}
  public boolean recording(){return cameraStatus==3&&videoMode();}
  public boolean videoMode(){return mode==0||mode==1||mode==2||mode==0x0a||mode==0x28;}
  public boolean photoMode(){return mode==5;}
- public boolean canRecord(long now){return fresh(now)&&powerMode==0&&!pendingRecord&&!pendingMode&&(videoMode()||photoMode())&&(cameraStatus==1||cameraStatus==3||cameraStatus==5)&&(recording()||temperature<2);}
+ public boolean canRecord(long now){
+  if(!fresh(now)||powerMode!=0||pendingRecord||pendingMode)return false;
+  if(photoMode())return cameraStatus==1&&photoCountdown==0&&temperature<2;
+  return videoMode()&&(cameraStatus==1||cameraStatus==3||cameraStatus==5)&&(recording()||temperature<2);
+ }
  public void toggle(long now){
   if(!canRecord(now))return;
   desired=!recording();pendingRecord=true;
@@ -43,7 +48,7 @@ public final class RemoteSession {
  }
  public static String modeName(int value){switch(value){case 0:return "慢动作";case 1:return "普通录像";case 2:return "延时摄影";case 5:return "拍照";case 10:return "运动延时";case 40:return "低光视频";default:return value<0?"等待同步":"其他模式";}}
  public static boolean supportedMode(int value){return value==0||value==1||value==2||value==5||value==10||value==40;}
- public boolean canSwitchMode(long now){return fresh(now)&&powerMode==0&&!pendingRecord&&!pendingMode&&cameraStatus==1;}
+ public boolean canSwitchMode(long now){return fresh(now)&&powerMode==0&&!pendingRecord&&!pendingMode&&cameraStatus==1&&photoCountdown==0;}
  public void switchMode(int target,long now){
   if(!canSwitchMode(now)||!supportedMode(target)||target==mode)return;
   pendingMode=true;desiredMode=target;
@@ -75,7 +80,7 @@ public final class RemoteSession {
   }
   if(stage!=Stage.STATUS&&stage!=Stage.READY)return;
   if(f.set==0x1d&&f.id==2&&!f.response()&&p.length>=38){
-   mode=p[0]&255;cameraStatus=p[1]&255;seconds=Protocol.u16(p,5);powerMode=p[28]&255;temperature=p[30]&255;battery=p[37]&255;lastStatus=now;stage=Stage.READY;
+   mode=p[0]&255;cameraStatus=p[1]&255;seconds=Protocol.u16(p,5);photoCountdown=p[9]&255;powerMode=p[28]&255;temperature=p[30]&255;battery=p[37]&255;lastStatus=now;stage=Stage.READY;
    if(pendingRecord&&desired!=null&&recording()==desired){pendingRecord=false;record=null;desired=null;}
    if(pendingMode&&mode==desiredMode){pendingMode=false;modeRequest=null;desiredMode=-1;}
    if(!pendingRecord&&!pendingMode) message=recording()?"录像中":(videoMode()?"已连接":"已连接");
